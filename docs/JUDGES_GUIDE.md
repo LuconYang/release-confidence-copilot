@@ -1,0 +1,46 @@
+# Judges Testing Guide -- Release Confidence Copilot
+
+Thank you for reviewing **Release Confidence Copilot** for Codegeist 2026! Everything runs natively on Atlassian Forge (**Runs on Atlassian** eligible, zero external backend, zero paid LLM APIs).
+
+## 1. Install the App
+
+- **Public Installation Link (Production):** `<PENDING: Enable "Share your app" in Developer Console and paste URL here>`
+- **Recommended Installation:** Install onto **Jira** on your test Atlassian Cloud site. To test live cross-product Confluence runbook discovery as well, install onto **Confluence** on the same site (if installed on Jira only, Confluence lookup degrades gracefully to Jira Remote Links without error).
+
+## 2. Verify Jira Issue Panel (`jira:issuePanel`)
+
+1. Open any Jira issue in a software project (e.g. `PROJ-1`).
+2. Click **Apps** (or the `+` panel button) and select **Release Confidence Copilot**.
+3. Confirm the panel loads live Jira fields, displays a deterministic **Release Confidence Score (0--100)**, verdict (`READY` / `CAUTION` / `BLOCKED`), **Connected Context** card (Confluence pages & Remote Links), and **Risk Signals** table.
+4. Test one-click governance actions:
+   - Click **`Sync Label (...)`** -> verify the `release-ready` / `release-caution` / `release-blocked` label is added to Jira without altering existing labels.
+   - Click **`Post Checklist`** -> scroll to **Activity > Comments** and verify a structured Atlassian Document Format (ADF) remediation checklist comment was posted under your own Jira user account.
+
+## 3. Verify Project Release Radar (`jira:projectPage`)
+
+1. Open the left sidebar of any Jira project and click **Release Confidence Radar** (under **Apps** / **More** if collapsed).
+2. Review the 4 KPI cards, native UI Kit `BarChart`, verdict filters (`ALL` / `BLOCKED` / `CAUTION` / `READY`), and per-issue remediation buttons.
+3. Click **`Save Snapshot`** to store a baseline in shared Jira Project Properties (with Forge KVS fallback).
+4. Open the **`Governance Policy`** tab, switch to **`Rapid Prototype`** (or **`Strict Production Gate`**), observe live rescoring, save a second snapshot, then open **`Trend & Snapshots`** to view the native `LineChart` trend and delta badge.
+
+## 4. Verify Rovo Agent (`rovo:agent`)
+
+1. Open **Ask Rovo** on the same site and switch to the **`Release Confidence Copilot`** agent.
+2. Try these prompts:
+   - `Check release readiness for <ISSUE_KEY>`
+   - `Scan open release risks for project <PROJECT_KEY>`
+   - `Show release confidence trend for project <PROJECT_KEY>`
+
+## 5. Verify External Atlassian MCP Server (`rovo:mcp`)
+
+External MCP exposure is admin opt-in per product installation:
+
+1. Go to **Atlassian Administration > Apps > Sites > [Your Site] > Connected apps**.
+2. Open **Release Confidence Copilot** for **Jira**, scroll to **TOOLS**, and enable **Expose tools to MCP-compatible apps**.
+3. **Multi-product note:** If you also installed the app on **Confluence**, open the **Confluence** detail page for **Release Confidence Copilot** and enable **Expose tools to MCP-compatible apps** there as well (otherwise `tools/list` returns JSON-RPC `-32014`).
+4. Connect any OAuth 2.1 MCP client (MCP Inspector, Claude Desktop, Claude Code, Cursor, or Rovo Studio) via Streamable HTTP to:
+   ```text
+   https://mcp.atlassian.com/forge/98276fdc-929f-43d0-9218-c8bce10c9113
+   ```
+5. Complete the OAuth 2.1 consent flow selecting your test site, run `tools/list` to inspect all 5 tools (`inspect-issue-readiness`, `scan-project-risks`, `get-release-trend`, `post-remediation-checklist`, `sync-release-label`), and test `inspect-issue-readiness` with `{"issueKey": "<ISSUE_KEY>"}` or `get-release-trend` with `{"projectKey": "<PROJECT_KEY>"}`.
+6. Optional: Load `skills/release-confidence-copilot/SKILL.md` into your MCP-compatible coding agent to test guided multi-step release triage.
