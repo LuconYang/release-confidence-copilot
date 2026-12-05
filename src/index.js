@@ -1,5 +1,6 @@
 export { handler } from './resolvers/index.js';
 export {
+  getReleaseTrendAction,
   inspectIssueReadinessAction,
   postRemediationChecklistAction,
   scanProjectRisksAction,

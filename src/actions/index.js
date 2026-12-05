@@ -2,20 +2,23 @@ import {
   buildRemediationCommentAdf,
   computeGovernanceLabels,
   evaluateIssueReadiness,
+  extractProjectKeyFromIssueKey,
   normalizeIssueKey,
   normalizeMaxResults,
   normalizeProjectKey,
   summarizeProjectReadiness
 } from '../core/readiness.js';
+import { gatherIssueContextDocs } from '../services/context.js';
 import {
   fetchJiraIssue,
   fetchProjectOpenIssues,
   postJiraIssueComment,
   updateJiraIssueLabels
 } from '../services/jira.js';
+import { getProjectPolicy, getProjectSnapshots } from '../services/storage.js';
 
 /**
- * Shared Rovo Agent & rovo:mcp action: inspect a live Jira issue's release readiness.
+ * Shared Rovo Agent & rovo:mcp action: inspect live Jira + Confluence context for release readiness.
  * @param {{ issueKey?: string }} payload
  * @param {object} [context]
  */
@@ -23,11 +26,16 @@ export async function inspectIssueReadinessAction(payload = {}, context = {}) {
   const candidateKey = payload?.issueKey || context?.jira?.issueKey || context?.extension?.issue?.key;
   try {
     const issueKey = normalizeIssueKey(candidateKey);
-    const issue = await fetchJiraIssue(issueKey);
-    const report = evaluateIssueReadiness(issue);
+    const projectKey = extractProjectKeyFromIssueKey(issueKey);
+    const [issue, policy] = await Promise.all([
+      fetchJiraIssue(issueKey),
+      getProjectPolicy(projectKey)
+    ]);
+    const contextDocs = await gatherIssueContextDocs(issueKey, issue?.fields?.summary || '');
+    const report = evaluateIssueReadiness(issue, new Date(), { policy, contextDocs });
     return {
       ok: true,
-      source: 'jira-rest-v3',
+      source: 'jira-rest-v3+confluence',
       ...report
     };
   } catch (error) {
@@ -40,7 +48,7 @@ export async function inspectIssueReadinessAction(payload = {}, context = {}) {
 }
 
 /**
- * Shared Rovo Agent & rovo:mcp action: scan open Jira issues in a project for release risks.
+ * Shared Rovo Agent & rovo:mcp action: scan open Jira issues in a project with active governance policy.
  * @param {{ projectKey?: string, maxResults?: number }} payload
  * @param {object} [context]
  */
@@ -50,13 +58,18 @@ export async function scanProjectRisksAction(payload = {}, context = {}) {
   try {
     const projectKey = normalizeProjectKey(candidateProject);
     const maxResults = normalizeMaxResults(payload?.maxResults);
-    const issues = await fetchProjectOpenIssues(projectKey, maxResults);
-    const reports = issues.map((issue) => evaluateIssueReadiness(issue));
-    const summary = summarizeProjectReadiness(projectKey, reports);
+    const [issues, policy] = await Promise.all([
+      fetchProjectOpenIssues(projectKey, maxResults),
+      getProjectPolicy(projectKey)
+    ]);
+    const now = new Date();
+    const reports = issues.map((issue) => evaluateIssueReadiness(issue, now, { policy }));
+    const summary = summarizeProjectReadiness(projectKey, reports, policy);
     return {
       ok: true,
       source: 'jira-rest-v3',
       projectKey: summary.projectKey,
+      policy: summary.policy,
       totalScanned: summary.totalScanned,
       averageScore: summary.averageScore,
       verdict: summary.verdict,
@@ -74,6 +87,44 @@ export async function scanProjectRisksAction(payload = {}, context = {}) {
 }
 
 /**
+ * Shared Rovo Agent & rovo:mcp action: read saved historical readiness snapshots and active policy.
+ * @param {{ projectKey?: string }} payload
+ * @param {object} [context]
+ */
+export async function getReleaseTrendAction(payload = {}, context = {}) {
+  const candidateProject =
+    payload?.projectKey || context?.jira?.projectKey || context?.extension?.project?.key;
+  try {
+    const projectKey = normalizeProjectKey(candidateProject);
+    const [policy, history] = await Promise.all([
+      getProjectPolicy(projectKey),
+      getProjectSnapshots(projectKey)
+    ]);
+    return {
+      ok: true,
+      source: 'forge-kvs',
+      projectKey,
+      policy: {
+        id: policy.id,
+        name: policy.name,
+        staleDaysThreshold: policy.staleDaysThreshold,
+        minDescriptionChars: policy.minDescriptionChars,
+        requireFixVersion: policy.requireFixVersion,
+        requireLinkedDocs: policy.requireLinkedDocs
+      },
+      trend: history.trend,
+      snapshots: history.snapshots
+    };
+  } catch (error) {
+    console.error('getReleaseTrendAction error:', error);
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Unexpected error reading release trend.'
+    };
+  }
+}
+
+/**
  * Shared Rovo Agent & rovo:mcp action: post a structured release remediation checklist comment.
  * @param {{ issueKey?: string }} payload
  * @param {object} [context]
@@ -82,8 +133,13 @@ export async function postRemediationChecklistAction(payload = {}, context = {})
   const candidateKey = payload?.issueKey || context?.jira?.issueKey || context?.extension?.issue?.key;
   try {
     const issueKey = normalizeIssueKey(candidateKey);
-    const issue = await fetchJiraIssue(issueKey);
-    const report = evaluateIssueReadiness(issue);
+    const projectKey = extractProjectKeyFromIssueKey(issueKey);
+    const [issue, policy] = await Promise.all([
+      fetchJiraIssue(issueKey),
+      getProjectPolicy(projectKey)
+    ]);
+    const contextDocs = await gatherIssueContextDocs(issueKey, issue?.fields?.summary || '');
+    const report = evaluateIssueReadiness(issue, new Date(), { policy, contextDocs });
     const adfBody = buildRemediationCommentAdf(report);
     const created = await postJiraIssueComment(issueKey, adfBody);
     return {
@@ -113,8 +169,13 @@ export async function syncReleaseLabelAction(payload = {}, context = {}) {
   const candidateKey = payload?.issueKey || context?.jira?.issueKey || context?.extension?.issue?.key;
   try {
     const issueKey = normalizeIssueKey(candidateKey);
-    const issue = await fetchJiraIssue(issueKey);
-    const report = evaluateIssueReadiness(issue);
+    const projectKey = extractProjectKeyFromIssueKey(issueKey);
+    const [issue, policy] = await Promise.all([
+      fetchJiraIssue(issueKey),
+      getProjectPolicy(projectKey)
+    ]);
+    const contextDocs = await gatherIssueContextDocs(issueKey, issue?.fields?.summary || '');
+    const report = evaluateIssueReadiness(issue, new Date(), { policy, contextDocs });
     const { nextLabels, appliedLabel, changed } = computeGovernanceLabels(
       report.metadata.labels,
       report.verdict

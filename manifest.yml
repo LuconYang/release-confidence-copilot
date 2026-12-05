@@ -17,21 +17,23 @@ modules:
   rovo:agent:
     - key: release-copilot-agent
       name: Release Confidence Copilot
-      description: Evaluates live Jira issue and project release readiness with deterministic risk checks.
+      description: Evaluates Jira and Confluence release context with deterministic risk checks.
       prompt: >
         You are Release Confidence Copilot, an engineering release governance assistant built on Atlassian Forge.
-        Always inspect live Jira data using your actions instead of guessing issue status or blockers.
-        Use inspect-issue-readiness for a single Jira issue and scan-project-risks for a project overview.
+        Always inspect live Jira and Confluence context using your actions instead of guessing status or blockers.
+        Use inspect-issue-readiness for a single issue, scan-project-risks for a project overview, and get-release-trend for historical snapshot trends and active governance policy.
         When the user explicitly asks to document findings or apply a release gate label on an issue,
         call post-remediation-checklist or sync-release-label and summarize what changed.
-        Present confidence score, verdict (READY, CAUTION, or BLOCKED), blocking signals, and concrete remediation steps concisely.
+        Present confidence score, verdict (READY, CAUTION, or BLOCKED), connected Confluence or PR docs, blocking signals, and remediation steps concisely.
       conversationStarters:
         - Check release readiness for this Jira issue
         - Scan open release risks for a Jira project
+        - Show release confidence trend for a project
         - Post a release checklist comment on this issue
       actions:
         - inspect-issue-readiness
         - scan-project-risks
+        - get-release-trend
         - post-remediation-checklist
         - sync-release-label
   rovo:mcp:
@@ -40,6 +42,7 @@ modules:
       tools:
         - inspect-issue-readiness
         - scan-project-risks
+        - get-release-trend
         - post-remediation-checklist
         - sync-release-label
   action:
@@ -47,7 +50,7 @@ modules:
       name: Inspect Issue Release Readiness
       function: issue-readiness-fn
       actionVerb: GET
-      description: Fetches a live Jira issue and computes its release readiness score and blockers.
+      description: Fetches live Jira issue and Confluence context to score release readiness.
       inputs:
         issueKey:
           title: Jira Issue Key
@@ -58,7 +61,7 @@ modules:
       name: Scan Project Release Risks
       function: project-risks-fn
       actionVerb: GET
-      description: Scans open issues in a Jira project and summarizes top release readiness risks.
+      description: Scans open issues in a Jira project using the active governance policy.
       inputs:
         projectKey:
           title: Jira Project Key
@@ -70,6 +73,17 @@ modules:
           type: integer
           required: false
           description: Maximum number of open issues to evaluate (1 to 25, default 10).
+    - key: get-release-trend
+      name: Get Project Release Trend
+      function: release-trend-fn
+      actionVerb: GET
+      description: Retrieves saved project release readiness snapshots, score deltas, and policy.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: The Jira project key to inspect trends for, for example PROJ.
     - key: post-remediation-checklist
       name: Post Release Checklist Comment
       function: post-checklist-fn
@@ -99,6 +113,8 @@ modules:
       handler: index.inspectIssueReadinessAction
     - key: project-risks-fn
       handler: index.scanProjectRisksAction
+    - key: release-trend-fn
+      handler: index.getReleaseTrendAction
     - key: post-checklist-fn
       handler: index.postRemediationChecklistAction
     - key: sync-label-fn
@@ -112,6 +128,9 @@ permissions:
   scopes:
     - read:jira-work
     - write:jira-work
+    - storage:app
+    - search:confluence
+    - read:confluence-content.summary
 app:
   runtime:
     name: nodejs24.x
@@ -120,10 +139,10 @@ app:
   id: ari:cloud:ecosystem::app/98276fdc-929f-43d0-9218-c8bce10c9113
   rovo:
     tag: relcop
-    description: Deterministic Jira release readiness scoring and remediation tools for software teams.
+    description: Deterministic Jira and Confluence release readiness tools for software teams.
     keywords:
       - jira
+      - confluence
       - release
       - readiness
-      - blockers
       - governance

@@ -1,9 +1,12 @@
+import { resolvePolicy } from './policy.js';
+
 const ISSUE_KEY_PATTERN = /^[A-Z][A-Z0-9_]{1,15}-\d+$/;
 const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9_]{1,15}$/;
-const HIGH_PRIORITIES = new Set(['highest', 'high', 'blocker', 'critical']);
-const STALE_DAYS_THRESHOLD = 14;
-const MIN_DESCRIPTION_CHARS = 40;
-const VERIFICATION_HINTS = /(acceptance|test|verify|verification|qa|rollback|rollout|checklist|验证|测试|回滚|验收)/i;
+const HIGH_PRIORITY_PATTERNS = [
+  /^(highest|high|blocker|critical|urgent|sev0|sev1|p0|p1)$/i,
+  /(最高|极高|高|严重|阻塞|紧急)/
+];
+const VERIFICATION_HINTS = /(acceptance|test|verify|verification|qa|rollback|rollout|checklist|runbook|验证|测试|回滚|验收)/i;
 
 export const GOVERNANCE_LABELS = Object.freeze({
   READY: 'release-ready',
@@ -46,6 +49,16 @@ export function normalizeProjectKey(rawKey) {
 }
 
 /**
+ * Extract project key prefix from a normalized issue key (e.g. PLAT-1 -> PLAT).
+ * @param {string} issueKey
+ * @returns {string}
+ */
+export function extractProjectKeyFromIssueKey(issueKey) {
+  const normalized = normalizeIssueKey(issueKey);
+  return normalized.split('-')[0];
+}
+
+/**
  * Clamp maxResults for JQL scanning to safe bounds [1, 25].
  * @param {unknown} value
  * @returns {number}
@@ -59,6 +72,19 @@ export function normalizeMaxResults(value) {
     return 10;
   }
   return Math.max(1, Math.min(25, Math.floor(parsed)));
+}
+
+/**
+ * Check whether a Jira priority name (localized English or Chinese) indicates high urgency.
+ * @param {string} priorityName
+ * @returns {boolean}
+ */
+export function isHighPriorityName(priorityName) {
+  if (typeof priorityName !== 'string' || !priorityName.trim()) {
+    return false;
+  }
+  const trimmed = priorityName.trim();
+  return HIGH_PRIORITY_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
 /**
@@ -97,7 +123,7 @@ function isStatusDone(statusObj) {
     return true;
   }
   const name = statusObj?.name?.toLowerCase() || '';
-  return name === 'done' || name === 'closed' || name === 'resolved';
+  return name === 'done' || name === 'closed' || name === 'resolved' || name === '已完成';
 }
 
 function findOpenBlockers(issuelinks) {
@@ -108,7 +134,11 @@ function findOpenBlockers(issuelinks) {
   for (const link of issuelinks) {
     const inwardLabel = (link?.type?.inward || '').toLowerCase();
     const inwardIssue = link?.inwardIssue;
-    if (inwardIssue && inwardLabel.includes('blocked by') && !isStatusDone(inwardIssue.fields?.status)) {
+    if (
+      inwardIssue &&
+      (inwardLabel.includes('blocked by') || inwardLabel.includes('被阻塞')) &&
+      !isStatusDone(inwardIssue.fields?.status)
+    ) {
       blockers.push({
         key: inwardIssue.key,
         summary: inwardIssue.fields?.summary || '',
@@ -121,14 +151,18 @@ function findOpenBlockers(issuelinks) {
 
 /**
  * Evaluate deterministic release readiness for a single Jira REST API v3 issue object.
+ * Supports optional governance policy and cross-product context docs (Confluence + Remote Links).
  * @param {object} issue
  * @param {Date} [now=new Date()]
+ * @param {{ policy?: object|string, contextDocs?: object }} [options={}]
  */
-export function evaluateIssueReadiness(issue, now = new Date()) {
+export function evaluateIssueReadiness(issue, now = new Date(), options = {}) {
   if (!issue || !issue.key || !issue.fields) {
     throw new Error('Malformed Jira issue payload.');
   }
 
+  const policy = resolvePolicy(options?.policy);
+  const contextDocs = options?.contextDocs || null;
   const fields = issue.fields;
   const statusName = fields.status?.name || 'Unknown';
   const statusCategory = fields.status?.statusCategory?.key || 'undefined';
@@ -204,12 +238,12 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
     passedChecks.push(`All ${subtasks.length} subtasks done`);
   }
 
-  if (descriptionText.length < MIN_DESCRIPTION_CHARS) {
+  if (descriptionText.length < policy.minDescriptionChars) {
     addSignal(
       'thin-description',
       'medium',
       'Release context missing in description',
-      `Description has ${descriptionText.length} characters (recommended >= ${MIN_DESCRIPTION_CHARS}).`,
+      `Description has ${descriptionText.length} characters (policy minimum: ${policy.minDescriptionChars}).`,
       15,
       'Add scope summary, test evidence, and rollback notes to the Jira description.'
     );
@@ -217,7 +251,7 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
     passedChecks.push('Sufficient description context');
     if (VERIFICATION_HINTS.test(descriptionText)) {
       passedChecks.push('Includes test/acceptance/rollback notes');
-    } else if (!isDone) {
+    } else if (!isDone && policy.requireVerificationNotes) {
       addSignal(
         'missing-verification-notes',
         'low',
@@ -229,7 +263,7 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
     }
   }
 
-  if (fixVersions.length === 0 && !isDone) {
+  if (policy.requireFixVersion && fixVersions.length === 0 && !isDone) {
     addSignal(
       'missing-fix-version',
       'low',
@@ -242,26 +276,42 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
     passedChecks.push(`Targeted for ${fixVersions.join(', ')}`);
   }
 
-  if (!isDone && HIGH_PRIORITIES.has(priorityName.toLowerCase()) && statusCategory === 'new') {
+  if (!isDone && isHighPriorityName(priorityName) && statusCategory === 'new') {
     addSignal(
       'high-priority-not-started',
       'high',
       'High-priority item still in To Do',
-      `Priority is ${priorityName} while status remains "${statusName}".`,
+      `Priority is "${priorityName}" while status remains "${statusName}".`,
       20,
       'Start execution immediately or descope from the current release train.'
     );
   }
 
-  if (!isDone && daysSinceUpdate !== null && daysSinceUpdate >= STALE_DAYS_THRESHOLD) {
+  if (!isDone && daysSinceUpdate !== null && daysSinceUpdate >= policy.staleDaysThreshold) {
     addSignal(
       'stale-issue',
       'low',
       'Stale context warning',
-      `No updates in ${daysSinceUpdate} days (threshold: ${STALE_DAYS_THRESHOLD} days).`,
+      `No updates in ${daysSinceUpdate} days (policy threshold: ${policy.staleDaysThreshold} days).`,
       10,
       'Confirm with the owner that status and scope are still accurate.'
     );
+  }
+
+  const totalDocsCount = contextDocs?.totalDocsCount || 0;
+  if (contextDocs) {
+    if (totalDocsCount > 0) {
+      passedChecks.push(`Connected to ${totalDocsCount} Confluence/PR context doc(s)`);
+    } else if (!isDone && policy.requireLinkedDocs) {
+      addSignal(
+        'missing-linked-docs',
+        'medium',
+        'No linked Confluence runbook or PR found',
+        `Active policy (${policy.name}) requires linked technical docs, runbook, or pull request context.`,
+        15,
+        'Link a Confluence release runbook/spec or pull request to this Jira issue.'
+      );
+    }
   }
 
   let verdict = 'READY';
@@ -276,6 +326,10 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
     score,
     verdict,
     recommendedLabel: GOVERNANCE_LABELS[verdict],
+    policy: {
+      id: policy.id,
+      name: policy.name
+    },
     metadata: {
       key: issue.key,
       summary: fields.summary || '(Untitled issue)',
@@ -291,6 +345,12 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
       commentCount,
       updated: updatedIso
     },
+    contextEvidence: contextDocs || {
+      confluenceAvailable: false,
+      links: [],
+      confluencePages: [],
+      totalDocsCount: 0
+    },
     signals,
     passedChecks,
     evaluatedAt: now.toISOString()
@@ -299,7 +359,6 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
 
 /**
  * Compute updated Jira labels by replacing only Release Confidence governance labels.
- * All unrelated user/team labels are preserved untouched.
  * @param {string[]} existingLabels
  * @param {'READY'|'CAUTION'|'BLOCKED'} verdict
  */
@@ -320,7 +379,7 @@ export function computeGovernanceLabels(existingLabels, verdict) {
 }
 
 /**
- * Build a Jira Cloud ADF (Atlassian Document Format) remediation checklist comment from a readiness report.
+ * Build a Jira Cloud ADF remediation checklist comment from a readiness report.
  * @param {ReturnType<typeof evaluateIssueReadiness>} report
  */
 export function buildRemediationCommentAdf(report) {
@@ -339,7 +398,10 @@ export function buildRemediationCommentAdf(report) {
       type: 'paragraph',
       content: [
         { type: 'text', text: 'Issue: ', marks: [{ type: 'strong' }] },
-        { type: 'text', text: `${report.issueKey} (${report.metadata.status} | Priority: ${report.metadata.priority} | Owner: ${report.metadata.assignee})` }
+        {
+          type: 'text',
+          text: `${report.issueKey} (${report.metadata.status} | Priority: ${report.metadata.priority} | Owner: ${report.metadata.assignee} | Policy: ${report.policy?.name || 'Standard'})`
+        }
       ]
     }
   ];
@@ -411,8 +473,10 @@ export function buildRemediationCommentAdf(report) {
  * Aggregate per-issue readiness evaluations into a project-level summary.
  * @param {string} projectKey
  * @param {Array<ReturnType<typeof evaluateIssueReadiness>>} reports
+ * @param {object} [policy]
  */
-export function summarizeProjectReadiness(projectKey, reports) {
+export function summarizeProjectReadiness(projectKey, reports, policy = null) {
+  const resolvedPolicy = resolvePolicy(policy);
   const totalScanned = reports.length;
   const counts = { READY: 0, CAUTION: 0, BLOCKED: 0 };
   let scoreSum = 0;
@@ -471,6 +535,10 @@ export function summarizeProjectReadiness(projectKey, reports) {
     totalScanned,
     averageScore,
     verdict: projectVerdict,
+    policy: {
+      id: resolvedPolicy.id,
+      name: resolvedPolicy.name
+    },
     breakdown: counts,
     metrics: {
       assignedPct: totalScanned > 0 ? Math.round((assignedCount / totalScanned) * 100) : 100,
@@ -480,5 +548,52 @@ export function summarizeProjectReadiness(projectKey, reports) {
     },
     topRisks: mappedIssues.slice(0, 5),
     issues: mappedIssues
+  };
+}
+
+/**
+ * Compute trend direction and deltas from chronologically ordered project snapshots.
+ * @param {Array<{ capturedAt: string, averageScore: number, breakdown: { READY: number, CAUTION: number, BLOCKED: number } }>} snapshots
+ */
+export function computeSnapshotTrend(snapshots) {
+  if (!Array.isArray(snapshots) || snapshots.length === 0) {
+    return {
+      snapshotCount: 0,
+      direction: 'NONE',
+      scoreDelta: 0,
+      blockedDelta: 0,
+      latest: null,
+      previous: null
+    };
+  }
+  const latest = snapshots[snapshots.length - 1];
+  if (snapshots.length === 1) {
+    return {
+      snapshotCount: 1,
+      direction: 'BASELINE',
+      scoreDelta: 0,
+      blockedDelta: 0,
+      latest,
+      previous: null
+    };
+  }
+  const previous = snapshots[snapshots.length - 2];
+  const scoreDelta = latest.averageScore - previous.averageScore;
+  const blockedDelta = (latest.breakdown?.BLOCKED || 0) - (previous.breakdown?.BLOCKED || 0);
+
+  let direction = 'STABLE';
+  if (scoreDelta > 0 || (scoreDelta === 0 && blockedDelta < 0)) {
+    direction = 'IMPROVING';
+  } else if (scoreDelta < 0 || blockedDelta > 0) {
+    direction = 'DECLINING';
+  }
+
+  return {
+    snapshotCount: snapshots.length,
+    direction,
+    scoreDelta,
+    blockedDelta,
+    latest,
+    previous
   };
 }

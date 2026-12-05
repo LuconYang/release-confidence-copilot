@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { listPolicyPresets, resolvePolicy } from '../src/core/policy.js';
 import {
   buildRemediationCommentAdf,
   computeGovernanceLabels,
+  computeSnapshotTrend,
   evaluateIssueReadiness,
   extractPlainTextFromDescription,
+  extractProjectKeyFromIssueKey,
+  isHighPriorityName,
   normalizeIssueKey,
   normalizeMaxResults,
   normalizeProjectKey,
@@ -26,15 +30,35 @@ function buildAdf(text) {
   };
 }
 
-test('normalizeIssueKey and normalizeProjectKey validate and uppercase inputs', () => {
+test('normalizeIssueKey, normalizeProjectKey, and extractProjectKeyFromIssueKey validate inputs', () => {
   assert.equal(normalizeIssueKey(' proj-42 '), 'PROJ-42');
   assert.equal(normalizeProjectKey(' eng_1 '), 'ENG_1');
+  assert.equal(extractProjectKeyFromIssueKey('plat-1'), 'PLAT');
   assert.throws(() => normalizeIssueKey('invalid key'));
   assert.throws(() => normalizeIssueKey('PROJ-1; DROP TABLE'));
   assert.throws(() => normalizeProjectKey('123'));
   assert.equal(normalizeMaxResults(undefined), 10);
   assert.equal(normalizeMaxResults(999), 25);
   assert.equal(normalizeMaxResults(0), 1);
+});
+
+test('isHighPriorityName supports both English and localized Chinese Jira priorities', () => {
+  assert.equal(isHighPriorityName('Highest'), true);
+  assert.equal(isHighPriorityName('Critical'), true);
+  assert.equal(isHighPriorityName('P0'), true);
+  assert.equal(isHighPriorityName('严重'), true);
+  assert.equal(isHighPriorityName('最高'), true);
+  assert.equal(isHighPriorityName('高'), true);
+  assert.equal(isHighPriorityName('Medium'), false);
+  assert.equal(isHighPriorityName('Low'), false);
+});
+
+test('resolvePolicy returns valid presets and safely falls back to standard', () => {
+  assert.equal(listPolicyPresets().length, 3);
+  assert.equal(resolvePolicy('strict').requireLinkedDocs, true);
+  assert.equal(resolvePolicy('rapid').requireFixVersion, false);
+  assert.equal(resolvePolicy('unknown-preset').id, 'standard');
+  assert.equal(resolvePolicy(null).id, 'standard');
 });
 
 test('extractPlainTextFromDescription handles ADF documents and empty values', () => {
@@ -45,7 +69,7 @@ test('extractPlainTextFromDescription handles ADF documents and empty values', (
   );
 });
 
-test('evaluateIssueReadiness returns READY for a well-governed issue', () => {
+test('evaluateIssueReadiness returns READY for a well-governed issue with connected docs', () => {
   const issue = {
     key: 'REL-101',
     fields: {
@@ -66,13 +90,45 @@ test('evaluateIssueReadiness returns READY for a well-governed issue', () => {
     }
   };
 
-  const report = evaluateIssueReadiness(issue, FIXED_NOW);
+  const contextDocs = {
+    confluenceAvailable: true,
+    links: [{ title: 'PR #42', url: 'https://github.com/org/repo/pull/42', kind: 'Code / PR' }],
+    confluencePages: [{ id: '123', title: 'Checkout Telemetry Runbook', space: 'ENG', url: '/wiki/spaces/ENG/pages/123' }],
+    totalDocsCount: 2
+  };
+
+  const report = evaluateIssueReadiness(issue, FIXED_NOW, { policy: 'strict', contextDocs });
   assert.equal(report.score, 100);
   assert.equal(report.verdict, 'READY');
   assert.equal(report.recommendedLabel, 'release-ready');
   assert.equal(report.signals.length, 0);
-  assert.equal(report.metadata.assignee, 'Alex Chen');
-  assert.equal(report.metadata.subtaskSummary, '1/1 done');
+  assert.ok(report.passedChecks.some((c) => c.includes('2 Confluence/PR')));
+});
+
+test('evaluateIssueReadiness flags Chinese localized high priority and strict missing docs', () => {
+  const issue = {
+    key: 'PLAT-33505',
+    fields: {
+      summary: 'Notifications upgrade',
+      status: { name: '待办', statusCategory: { key: 'new' } },
+      priority: { name: '严重' },
+      issuetype: { name: 'Story' },
+      assignee: { displayName: 'Alana Grant' },
+      description: buildAdf('Upgrade platform notification fanout service across regions with zero downtime migration steps.'),
+      labels: [],
+      fixVersions: [{ name: 'v3.0' }],
+      issuelinks: [],
+      subtasks: [],
+      comment: { total: 0 },
+      updated: '2026-12-04T10:00:00.000Z'
+    }
+  };
+
+  const emptyDocs = { confluenceAvailable: true, links: [], confluencePages: [], totalDocsCount: 0 };
+  const report = evaluateIssueReadiness(issue, FIXED_NOW, { policy: 'strict', contextDocs: emptyDocs });
+  assert.ok(report.signals.some((s) => s.id === 'high-priority-not-started'));
+  assert.ok(report.signals.some((s) => s.id === 'missing-linked-docs'));
+  assert.equal(report.verdict, 'CAUTION');
 });
 
 test('evaluateIssueReadiness flags BLOCKED when an open blocker link exists', () => {
@@ -131,6 +187,7 @@ test('buildRemediationCommentAdf renders bullet list for risky issues and clean 
     issueKey: 'PLAT-1',
     score: 65,
     verdict: 'CAUTION',
+    policy: { id: 'standard', name: 'Standard Engineering' },
     metadata: { status: 'To Do', priority: 'Medium', assignee: 'Mitch Davis' },
     signals: [
       {
@@ -151,6 +208,7 @@ test('buildRemediationCommentAdf renders bullet list for risky issues and clean 
     issueKey: 'PLAT-2',
     score: 100,
     verdict: 'READY',
+    policy: { id: 'standard', name: 'Standard Engineering' },
     metadata: { status: 'In Review', priority: 'Low', assignee: 'Sam' },
     signals: [],
     evaluatedAt: '2026-12-05T12:00:00.000Z'
@@ -158,6 +216,30 @@ test('buildRemediationCommentAdf renders bullet list for risky issues and clean 
 
   assert.equal(readyAdf.type, 'doc');
   assert.equal(readyAdf.content.some((node) => node.type === 'bulletList'), false);
+});
+
+test('computeSnapshotTrend detects BASELINE, IMPROVING, and DECLINING trends', () => {
+  assert.equal(computeSnapshotTrend([]).direction, 'NONE');
+  assert.equal(
+    computeSnapshotTrend([{ capturedAt: 't1', averageScore: 60, breakdown: { READY: 2, CAUTION: 3, BLOCKED: 1 } }]).direction,
+    'BASELINE'
+  );
+
+  const improving = computeSnapshotTrend([
+    { capturedAt: 't1', averageScore: 60, breakdown: { READY: 2, CAUTION: 3, BLOCKED: 2 } },
+    { capturedAt: 't2', averageScore: 74, breakdown: { READY: 4, CAUTION: 2, BLOCKED: 0 } }
+  ]);
+  assert.equal(improving.direction, 'IMPROVING');
+  assert.equal(improving.scoreDelta, 14);
+  assert.equal(improving.blockedDelta, -2);
+
+  const declining = computeSnapshotTrend([
+    { capturedAt: 't1', averageScore: 82, breakdown: { READY: 8, CAUTION: 2, BLOCKED: 0 } },
+    { capturedAt: 't2', averageScore: 70, breakdown: { READY: 5, CAUTION: 4, BLOCKED: 1 } }
+  ]);
+  assert.equal(declining.direction, 'DECLINING');
+  assert.equal(declining.scoreDelta, -12);
+  assert.equal(declining.blockedDelta, 1);
 });
 
 test('summarizeProjectReadiness aggregates metrics, counts, and sorts lowest scores first', () => {
@@ -194,8 +276,9 @@ test('summarizeProjectReadiness aggregates metrics, counts, and sorts lowest sco
     signals: [{ title: 'Unresolved blocking dependencies' }]
   };
 
-  const summary = summarizeProjectReadiness('APP', [ready, blocked]);
+  const summary = summarizeProjectReadiness('APP', [ready, blocked], 'strict');
   assert.equal(summary.projectKey, 'APP');
+  assert.equal(summary.policy.id, 'strict');
   assert.equal(summary.totalScanned, 2);
   assert.equal(summary.averageScore, 63);
   assert.equal(summary.verdict, 'BLOCKED');

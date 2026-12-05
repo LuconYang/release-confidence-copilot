@@ -8,6 +8,7 @@ import ForgeReconciler, {
   DynamicTable,
   Heading,
   Inline,
+  Link,
   Lozenge,
   ProgressBar,
   SectionMessage,
@@ -51,9 +52,19 @@ const cardStyle = xcss({
   padding: 'space.150'
 });
 
+const contextCardStyle = xcss({
+  backgroundColor: 'elevation.surface.raised',
+  borderColor: 'color.border',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderRadius: 'border.radius.200',
+  padding: 'space.150'
+});
+
 const App = () => {
   const context = useProductContext();
   const issueKey = context?.extension?.issue?.key || null;
+  const siteUrl = context?.siteUrl || '';
 
   const [loading, setLoading] = useState(true);
   const [result, setResult] = useState(null);
@@ -157,7 +168,7 @@ const App = () => {
     return (
       <Inline space="space.100" alignBlock="center">
         <Spinner size="small" />
-        <Text>Inspecting live Jira context for release readiness...</Text>
+        <Text>Inspecting live Jira and Confluence context for release readiness...</Text>
       </Inline>
     );
   }
@@ -182,6 +193,12 @@ const App = () => {
   const signals = report?.signals || [];
   const passedChecks = report?.passedChecks || [];
   const labels = meta?.labels || [];
+  const ctxDocs = report?.contextEvidence || {
+    confluenceAvailable: false,
+    links: [],
+    confluencePages: [],
+    totalDocsCount: 0
+  };
   const verdictAppearance = VERDICT_APPEARANCE[report?.verdict] || 'default';
 
   const signalRows = signals.map((signal) => ({
@@ -213,11 +230,21 @@ const App = () => {
     ]
   }));
 
+  const resolveDocHref = (rawUrl) => {
+    if (!rawUrl) {
+      return '';
+    }
+    if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+      return rawUrl;
+    }
+    return siteUrl ? `${siteUrl}${rawUrl}` : rawUrl;
+  };
+
   return (
     <Box padding="space.100">
       <Stack space="space.200">
         <Inline spread="space-between" alignBlock="center" shouldWrap>
-          <Inline space="space.100" alignBlock="center">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
             <Heading as="h4">Release Confidence Copilot</Heading>
             <Lozenge appearance={verdictAppearance} isBold>
               {report.verdict}
@@ -225,6 +252,7 @@ const App = () => {
             <Badge appearance={report.score >= 80 ? 'added' : 'important'}>
               {report.score}
             </Badge>
+            <Lozenge appearance="inprogress">{report.policy?.name || 'Standard'}</Lozenge>
           </Inline>
           <ButtonGroup>
             <Button
@@ -265,7 +293,7 @@ const App = () => {
 
         <Box xcss={cardStyle}>
           <Stack space="space.100">
-            <Inline space="space.150" shouldWrap>
+            <Inline space="space.200" alignBlock="center" shouldWrap>
               <Text>
                 <Strong>Issue:</Strong> {meta.key}
               </Text>
@@ -278,6 +306,8 @@ const App = () => {
               <Text>
                 <Strong>Owner:</Strong> {meta.assignee}
               </Text>
+            </Inline>
+            <Inline space="space.200" alignBlock="center" shouldWrap>
               <Text>
                 <Strong>Subtasks:</Strong> {meta.subtaskSummary}
               </Text>
@@ -300,6 +330,47 @@ const App = () => {
                   ))}
                 </TagGroup>
               </Inline>
+            )}
+          </Stack>
+        </Box>
+
+        <Box xcss={contextCardStyle}>
+          <Stack space="space.100">
+            <Inline spread="space-between" alignBlock="center" shouldWrap>
+              <Heading as="h5">
+                Connected Context (Confluence &amp; Remote Links: {ctxDocs.totalDocsCount})
+              </Heading>
+              <Lozenge appearance={ctxDocs.confluenceAvailable ? 'success' : 'default'}>
+                {ctxDocs.confluenceAvailable ? 'Confluence Connected' : 'Jira Links Only'}
+              </Lozenge>
+            </Inline>
+            {ctxDocs.totalDocsCount === 0 ? (
+              <Text>
+                No linked PRs or matching Confluence runbooks detected yet for {meta.key}.
+              </Text>
+            ) : (
+              <Stack space="space.075">
+                {ctxDocs.links.map((item) => (
+                  <Inline key={item.url} space="space.100" alignBlock="center" shouldWrap>
+                    <Lozenge appearance="new">{item.kind}</Lozenge>
+                    <Link href={resolveDocHref(item.url)} openNewTab>
+                      {item.title}
+                    </Link>
+                  </Inline>
+                ))}
+                {ctxDocs.confluencePages.map((page) => (
+                  <Inline key={page.id} space="space.100" alignBlock="center" shouldWrap>
+                    <Lozenge appearance="inprogress">Confluence · {page.space}</Lozenge>
+                    {page.url ? (
+                      <Link href={resolveDocHref(page.url)} openNewTab>
+                        {page.title}
+                      </Link>
+                    ) : (
+                      <Text>{page.title}</Text>
+                    )}
+                  </Inline>
+                ))}
+              </Stack>
             )}
           </Stack>
         </Box>
