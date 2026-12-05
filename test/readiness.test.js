@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildRemediationCommentAdf,
+  computeGovernanceLabels,
   evaluateIssueReadiness,
   extractPlainTextFromDescription,
   normalizeIssueKey,
@@ -67,6 +69,7 @@ test('evaluateIssueReadiness returns READY for a well-governed issue', () => {
   const report = evaluateIssueReadiness(issue, FIXED_NOW);
   assert.equal(report.score, 100);
   assert.equal(report.verdict, 'READY');
+  assert.equal(report.recommendedLabel, 'release-ready');
   assert.equal(report.signals.length, 0);
   assert.equal(report.metadata.assignee, 'Alex Chen');
   assert.equal(report.metadata.subtaskSummary, '1/1 done');
@@ -89,7 +92,10 @@ test('evaluateIssueReadiness flags BLOCKED when an open blocker link exists', ()
           type: { inward: 'is blocked by' },
           inwardIssue: {
             key: 'SEC-9',
-            fields: { summary: 'Rotate signing key', status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } }
+            fields: {
+              summary: 'Rotate signing key',
+              status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }
+            }
           }
         }
       ],
@@ -101,6 +107,7 @@ test('evaluateIssueReadiness flags BLOCKED when an open blocker link exists', ()
 
   const report = evaluateIssueReadiness(issue, FIXED_NOW);
   assert.equal(report.verdict, 'BLOCKED');
+  assert.equal(report.recommendedLabel, 'release-blocked');
   assert.ok(report.score < 50);
   assert.deepEqual(report.metadata.openBlockerKeys, ['SEC-9']);
   assert.ok(report.signals.some((s) => s.id === 'open-blockers'));
@@ -108,19 +115,82 @@ test('evaluateIssueReadiness flags BLOCKED when an open blocker link exists', ()
   assert.ok(report.signals.some((s) => s.id === 'stale-issue'));
 });
 
-test('summarizeProjectReadiness aggregates counts and sorts lowest scores first', () => {
+test('computeGovernanceLabels replaces only release-* gate labels and stays idempotent', () => {
+  const first = computeGovernanceLabels(['payments', 'backend', 'release-blocked'], 'CAUTION');
+  assert.equal(first.changed, true);
+  assert.equal(first.appliedLabel, 'release-caution');
+  assert.deepEqual(first.nextLabels, ['payments', 'backend', 'release-caution']);
+
+  const second = computeGovernanceLabels(first.nextLabels, 'CAUTION');
+  assert.equal(second.changed, false);
+  assert.deepEqual(second.nextLabels, ['payments', 'backend', 'release-caution']);
+});
+
+test('buildRemediationCommentAdf renders bullet list for risky issues and clean stamp for ready issues', () => {
+  const riskyAdf = buildRemediationCommentAdf({
+    issueKey: 'PLAT-1',
+    score: 65,
+    verdict: 'CAUTION',
+    metadata: { status: 'To Do', priority: 'Medium', assignee: 'Mitch Davis' },
+    signals: [
+      {
+        id: 'thin-description',
+        severity: 'medium',
+        title: 'Release context missing in description',
+        detail: 'Description has 0 characters.',
+        recommendation: 'Add scope and rollback notes.'
+      }
+    ],
+    evaluatedAt: '2026-12-05T12:00:00.000Z'
+  });
+
+  assert.equal(riskyAdf.type, 'doc');
+  assert.ok(riskyAdf.content.some((node) => node.type === 'bulletList'));
+
+  const readyAdf = buildRemediationCommentAdf({
+    issueKey: 'PLAT-2',
+    score: 100,
+    verdict: 'READY',
+    metadata: { status: 'In Review', priority: 'Low', assignee: 'Sam' },
+    signals: [],
+    evaluatedAt: '2026-12-05T12:00:00.000Z'
+  });
+
+  assert.equal(readyAdf.type, 'doc');
+  assert.equal(readyAdf.content.some((node) => node.type === 'bulletList'), false);
+});
+
+test('summarizeProjectReadiness aggregates metrics, counts, and sorts lowest scores first', () => {
   const ready = {
     issueKey: 'APP-1',
     score: 95,
     verdict: 'READY',
-    metadata: { summary: 'Clean item', status: 'In Review', priority: 'Low', assignee: 'Sam' },
+    recommendedLabel: 'release-ready',
+    metadata: {
+      summary: 'Clean item',
+      status: 'In Review',
+      priority: 'Low',
+      assignee: 'Sam',
+      fixVersions: ['v1.0'],
+      labels: [],
+      openBlockerKeys: []
+    },
     signals: []
   };
   const blocked = {
     issueKey: 'APP-2',
     score: 30,
     verdict: 'BLOCKED',
-    metadata: { summary: 'Risky item', status: 'To Do', priority: 'High', assignee: 'Unassigned' },
+    recommendedLabel: 'release-blocked',
+    metadata: {
+      summary: 'Risky item',
+      status: 'To Do',
+      priority: 'High',
+      assignee: 'Unassigned',
+      fixVersions: [],
+      labels: [],
+      openBlockerKeys: ['SEC-1']
+    },
     signals: [{ title: 'Unresolved blocking dependencies' }]
   };
 
@@ -130,5 +200,10 @@ test('summarizeProjectReadiness aggregates counts and sorts lowest scores first'
   assert.equal(summary.averageScore, 63);
   assert.equal(summary.verdict, 'BLOCKED');
   assert.deepEqual(summary.breakdown, { READY: 1, CAUTION: 0, BLOCKED: 1 });
+  assert.equal(summary.metrics.assignedPct, 50);
+  assert.equal(summary.metrics.fixVersionPct, 50);
+  assert.equal(summary.metrics.totalBlockers, 1);
+  assert.equal(summary.metrics.commonSignals[0].title, 'Unresolved blocking dependencies');
   assert.equal(summary.topRisks[0].issueKey, 'APP-2');
+  assert.equal(summary.issues.length, 2);
 });

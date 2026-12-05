@@ -3,10 +3,13 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
+  ButtonGroup,
+  Code,
   DynamicTable,
   Heading,
   Inline,
   Lozenge,
+  ProgressBar,
   SectionMessage,
   Spinner,
   Stack,
@@ -14,7 +17,8 @@ import ForgeReconciler, {
   Tag,
   TagGroup,
   Text,
-  useProductContext
+  useProductContext,
+  xcss
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -38,6 +42,15 @@ const SIGNAL_HEAD = {
   ]
 };
 
+const cardStyle = xcss({
+  backgroundColor: 'elevation.surface.sunken',
+  borderColor: 'color.border',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderRadius: 'border.radius.200',
+  padding: 'space.150'
+});
+
 const App = () => {
   const context = useProductContext();
   const issueKey = context?.extension?.issue?.key || null;
@@ -45,6 +58,8 @@ const App = () => {
   const [loading, setLoading] = useState(true);
   const [result, setResult] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
+  const [busyAction, setBusyAction] = useState(null);
+  const [actionNotice, setActionNotice] = useState(null);
 
   const loadReadiness = useCallback(async () => {
     if (!issueKey) {
@@ -71,6 +86,72 @@ const App = () => {
   useEffect(() => {
     loadReadiness();
   }, [loadReadiness]);
+
+  const handlePostChecklist = async () => {
+    if (!issueKey) {
+      return;
+    }
+    setBusyAction('checklist');
+    setActionNotice(null);
+    try {
+      const res = await invoke('postRemediationChecklist', { issueKey });
+      if (!res || !res.ok) {
+        setActionNotice({
+          appearance: 'error',
+          title: 'Checklist comment failed',
+          body: res?.error || 'Could not post comment to Jira.'
+        });
+      } else {
+        setActionNotice({
+          appearance: 'success',
+          title: 'Checklist posted to Jira',
+          body: `Posted structured remediation checklist to ${res.issueKey} (Comment ID: ${res.commentId || 'created'}).`
+        });
+        await loadReadiness();
+      }
+    } catch (err) {
+      setActionNotice({
+        appearance: 'error',
+        title: 'Checklist comment failed',
+        body: err?.message || 'Unexpected error posting checklist.'
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSyncLabel = async () => {
+    if (!issueKey) {
+      return;
+    }
+    setBusyAction('label');
+    setActionNotice(null);
+    try {
+      const res = await invoke('syncReleaseLabel', { issueKey });
+      if (!res || !res.ok) {
+        setActionNotice({
+          appearance: 'error',
+          title: 'Governance label sync failed',
+          body: res?.error || 'Could not update Jira labels.'
+        });
+      } else {
+        setActionNotice({
+          appearance: 'success',
+          title: res.changed ? 'Governance label applied' : 'Governance label already up to date',
+          body: `${res.issueKey} now carries "${res.appliedLabel}" for JQL release-gate filtering.`
+        });
+        await loadReadiness();
+      }
+    } catch (err) {
+      setActionNotice({
+        appearance: 'error',
+        title: 'Governance label sync failed',
+        body: err?.message || 'Unexpected error syncing label.'
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   if (!context || (loading && !result)) {
     return (
@@ -100,6 +181,7 @@ const App = () => {
   const meta = report?.metadata;
   const signals = report?.signals || [];
   const passedChecks = report?.passedChecks || [];
+  const labels = meta?.labels || [];
   const verdictAppearance = VERDICT_APPEARANCE[report?.verdict] || 'default';
 
   const signalRows = signals.map((signal) => ({
@@ -134,7 +216,7 @@ const App = () => {
   return (
     <Box padding="space.100">
       <Stack space="space.200">
-        <Inline spread="space-between" alignBlock="center">
+        <Inline spread="space-between" alignBlock="center" shouldWrap>
           <Inline space="space.100" alignBlock="center">
             <Heading as="h4">Release Confidence Copilot</Heading>
             <Lozenge appearance={verdictAppearance} isBold>
@@ -144,32 +226,83 @@ const App = () => {
               {report.score}
             </Badge>
           </Inline>
-          <Button appearance="subtle" onClick={loadReadiness} isDisabled={loading}>
-            {loading ? 'Refreshing...' : 'Refresh'}
-          </Button>
+          <ButtonGroup>
+            <Button
+              appearance="primary"
+              onClick={handlePostChecklist}
+              isDisabled={loading || busyAction !== null}
+            >
+              {busyAction === 'checklist' ? 'Posting...' : 'Post Checklist'}
+            </Button>
+            <Button
+              appearance="default"
+              onClick={handleSyncLabel}
+              isDisabled={loading || busyAction !== null}
+            >
+              {busyAction === 'label' ? 'Syncing...' : `Sync Label (${report.recommendedLabel})`}
+            </Button>
+            <Button
+              appearance="subtle"
+              onClick={loadReadiness}
+              isDisabled={loading || busyAction !== null}
+            >
+              {loading ? 'Refreshing...' : 'Refresh'}
+            </Button>
+          </ButtonGroup>
         </Inline>
 
-        <Inline space="space.150" shouldWrap>
-          <Text>
-            <Strong>Issue:</Strong> {meta.key}
-          </Text>
-          <Text>
-            <Strong>Status:</Strong> {meta.status}
-          </Text>
-          <Text>
-            <Strong>Priority:</Strong> {meta.priority}
-          </Text>
-          <Text>
-            <Strong>Owner:</Strong> {meta.assignee}
-          </Text>
-          <Text>
-            <Strong>Subtasks:</Strong> {meta.subtaskSummary}
-          </Text>
-          <Text>
-            <Strong>Fix Version:</Strong>{' '}
-            {meta.fixVersions.length > 0 ? meta.fixVersions.join(', ') : 'None'}
-          </Text>
-        </Inline>
+        <ProgressBar
+          ariaLabel="Release readiness confidence score"
+          value={Math.max(0, Math.min(1, report.score / 100))}
+          appearance={report.score >= 80 ? 'success' : 'default'}
+        />
+
+        {actionNotice && (
+          <SectionMessage title={actionNotice.title} appearance={actionNotice.appearance}>
+            <Text>{actionNotice.body}</Text>
+          </SectionMessage>
+        )}
+
+        <Box xcss={cardStyle}>
+          <Stack space="space.100">
+            <Inline space="space.150" shouldWrap>
+              <Text>
+                <Strong>Issue:</Strong> {meta.key}
+              </Text>
+              <Text>
+                <Strong>Status:</Strong> {meta.status}
+              </Text>
+              <Text>
+                <Strong>Priority:</Strong> {meta.priority}
+              </Text>
+              <Text>
+                <Strong>Owner:</Strong> {meta.assignee}
+              </Text>
+              <Text>
+                <Strong>Subtasks:</Strong> {meta.subtaskSummary}
+              </Text>
+              <Text>
+                <Strong>Fix Version:</Strong>{' '}
+                {meta.fixVersions.length > 0 ? meta.fixVersions.join(', ') : 'None'}
+              </Text>
+              <Text>
+                <Strong>Comments:</Strong> {meta.commentCount}
+              </Text>
+            </Inline>
+            {labels.length > 0 && (
+              <Inline space="space.075" alignBlock="center" shouldWrap>
+                <Text>
+                  <Strong>Labels:</Strong>
+                </Text>
+                <TagGroup>
+                  {labels.map((label) => (
+                    <Tag key={label} text={label} color="blueLight" />
+                  ))}
+                </TagGroup>
+              </Inline>
+            )}
+          </Stack>
+        </Box>
 
         {signals.length === 0 ? (
           <SectionMessage title="All deterministic release checks passed" appearance="success">
@@ -198,8 +331,8 @@ const App = () => {
         )}
 
         <Text>
-          Shared with Rovo Agent (<Strong>{result.integrations.rovoAgent}</Strong>) and MCP tools:{' '}
-          {result.integrations.mcpTools.join(', ')}.
+          Connected to Rovo Agent (<Strong>{result.integrations.rovoAgent}</Strong>) and MCP server{' '}
+          <Code>{result.integrations.mcpEndpoint}</Code>.
         </Text>
       </Stack>
     </Box>

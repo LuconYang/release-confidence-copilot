@@ -7,6 +7,13 @@ modules:
       render: native
       title: Release Confidence Copilot
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:projectPage:
+    - key: release-radar-project-page
+      resource: project-radar
+      resolver:
+        function: panel-resolver
+      render: native
+      title: Release Confidence Radar
   rovo:agent:
     - key: release-copilot-agent
       name: Release Confidence Copilot
@@ -14,22 +21,27 @@ modules:
       prompt: >
         You are Release Confidence Copilot, an engineering release governance assistant built on Atlassian Forge.
         Always inspect live Jira data using your actions instead of guessing issue status or blockers.
-        When asked about a specific Jira issue, call inspect-issue-readiness with its issueKey.
-        When asked about a project's overall release risk, call scan-project-risks with its projectKey.
-        If the user did not supply an issueKey or projectKey and none is available in context, politely ask for it.
-        Present the confidence score, verdict (READY, CAUTION, or BLOCKED), blocking signals, and concrete remediation steps concisely.
+        Use inspect-issue-readiness for a single Jira issue and scan-project-risks for a project overview.
+        When the user explicitly asks to document findings or apply a release gate label on an issue,
+        call post-remediation-checklist or sync-release-label and summarize what changed.
+        Present confidence score, verdict (READY, CAUTION, or BLOCKED), blocking signals, and concrete remediation steps concisely.
       conversationStarters:
         - Check release readiness for this Jira issue
         - Scan open release risks for a Jira project
+        - Post a release checklist comment on this issue
       actions:
         - inspect-issue-readiness
         - scan-project-risks
+        - post-remediation-checklist
+        - sync-release-label
   rovo:mcp:
     - key: release-copilot-mcp
       name: Release Confidence MCP
       tools:
         - inspect-issue-readiness
         - scan-project-risks
+        - post-remediation-checklist
+        - sync-release-label
   action:
     - key: inspect-issue-readiness
       name: Inspect Issue Release Readiness
@@ -58,6 +70,28 @@ modules:
           type: integer
           required: false
           description: Maximum number of open issues to evaluate (1 to 25, default 10).
+    - key: post-remediation-checklist
+      name: Post Release Checklist Comment
+      function: post-checklist-fn
+      actionVerb: CREATE
+      description: Evaluates a Jira issue and posts a structured release readiness checklist comment.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to comment on, for example PROJ-123.
+    - key: sync-release-label
+      name: Sync Release Gate Label
+      function: sync-label-fn
+      actionVerb: UPDATE
+      description: Applies release-ready, release-caution, or release-blocked label to a Jira issue.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to label, for example PROJ-123.
   function:
     - key: panel-resolver
       handler: index.handler
@@ -65,12 +99,19 @@ modules:
       handler: index.inspectIssueReadinessAction
     - key: project-risks-fn
       handler: index.scanProjectRisksAction
+    - key: post-checklist-fn
+      handler: index.postRemediationChecklistAction
+    - key: sync-label-fn
+      handler: index.syncReleaseLabelAction
 resources:
   - key: main
     path: src/frontend/index.jsx
+  - key: project-radar
+    path: src/frontend/project-radar.jsx
 permissions:
   scopes:
     - read:jira-work
+    - write:jira-work
 app:
   runtime:
     name: nodejs24.x
@@ -79,7 +120,7 @@ app:
   id: ari:cloud:ecosystem::app/98276fdc-929f-43d0-9218-c8bce10c9113
   rovo:
     tag: relcop
-    description: Deterministic Jira release readiness scoring and blocker detection for software teams.
+    description: Deterministic Jira release readiness scoring and remediation tools for software teams.
     keywords:
       - jira
       - release

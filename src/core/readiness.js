@@ -5,6 +5,14 @@ const STALE_DAYS_THRESHOLD = 14;
 const MIN_DESCRIPTION_CHARS = 40;
 const VERIFICATION_HINTS = /(acceptance|test|verify|verification|qa|rollback|rollout|checklist|验证|测试|回滚|验收)/i;
 
+export const GOVERNANCE_LABELS = Object.freeze({
+  READY: 'release-ready',
+  CAUTION: 'release-caution',
+  BLOCKED: 'release-blocked'
+});
+
+const GOVERNANCE_LABEL_SET = new Set(Object.values(GOVERNANCE_LABELS));
+
 /**
  * Normalize and validate a Jira issue key (e.g. PROJ-123).
  * @param {unknown} rawKey
@@ -267,6 +275,7 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
     issueKey: issue.key,
     score,
     verdict,
+    recommendedLabel: GOVERNANCE_LABELS[verdict],
     metadata: {
       key: issue.key,
       summary: fields.summary || '(Untitled issue)',
@@ -289,6 +298,116 @@ export function evaluateIssueReadiness(issue, now = new Date()) {
 }
 
 /**
+ * Compute updated Jira labels by replacing only Release Confidence governance labels.
+ * All unrelated user/team labels are preserved untouched.
+ * @param {string[]} existingLabels
+ * @param {'READY'|'CAUTION'|'BLOCKED'} verdict
+ */
+export function computeGovernanceLabels(existingLabels, verdict) {
+  const safeExisting = Array.isArray(existingLabels) ? existingLabels.filter((l) => typeof l === 'string') : [];
+  const appliedLabel = GOVERNANCE_LABELS[verdict] || GOVERNANCE_LABELS.CAUTION;
+  const preserved = safeExisting.filter((label) => !GOVERNANCE_LABEL_SET.has(label));
+  const nextLabels = [...preserved, appliedLabel];
+  const changed =
+    safeExisting.length !== nextLabels.length ||
+    safeExisting.some((label, idx) => label !== nextLabels[idx]);
+
+  return {
+    nextLabels,
+    appliedLabel,
+    changed
+  };
+}
+
+/**
+ * Build a Jira Cloud ADF (Atlassian Document Format) remediation checklist comment from a readiness report.
+ * @param {ReturnType<typeof evaluateIssueReadiness>} report
+ */
+export function buildRemediationCommentAdf(report) {
+  const content = [
+    {
+      type: 'heading',
+      attrs: { level: 3 },
+      content: [
+        {
+          type: 'text',
+          text: `Release Confidence Copilot -- ${report.verdict} (${report.score}/100)`
+        }
+      ]
+    },
+    {
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Issue: ', marks: [{ type: 'strong' }] },
+        { type: 'text', text: `${report.issueKey} (${report.metadata.status} | Priority: ${report.metadata.priority} | Owner: ${report.metadata.assignee})` }
+      ]
+    }
+  ];
+
+  if (report.signals.length === 0) {
+    content.push({
+      type: 'paragraph',
+      content: [
+        {
+          type: 'text',
+          text: 'All deterministic release readiness checks passed. No open blockers or context gaps detected.'
+        }
+      ]
+    });
+  } else {
+    content.push({
+      type: 'paragraph',
+      content: [
+        {
+          type: 'text',
+          text: `Remediation Checklist (${report.signals.length} item${report.signals.length > 1 ? 's' : ''}):`,
+          marks: [{ type: 'strong' }]
+        }
+      ]
+    });
+
+    content.push({
+      type: 'bulletList',
+      content: report.signals.map((signal) => ({
+        type: 'listItem',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: `[${signal.severity.toUpperCase()}] ${signal.title}: `,
+                marks: [{ type: 'strong' }]
+              },
+              {
+                type: 'text',
+                text: `${signal.detail} Action: ${signal.recommendation}`
+              }
+            ]
+          }
+        ]
+      }))
+    });
+  }
+
+  content.push({
+    type: 'paragraph',
+    content: [
+      {
+        type: 'text',
+        text: `Generated deterministically by Release Confidence Copilot at ${report.evaluatedAt}.`
+      }
+    ]
+  });
+
+  return {
+    type: 'doc',
+    version: 1,
+    content
+  };
+}
+
+/**
  * Aggregate per-issue readiness evaluations into a project-level summary.
  * @param {string} projectKey
  * @param {Array<ReturnType<typeof evaluateIssueReadiness>>} reports
@@ -297,10 +416,24 @@ export function summarizeProjectReadiness(projectKey, reports) {
   const totalScanned = reports.length;
   const counts = { READY: 0, CAUTION: 0, BLOCKED: 0 };
   let scoreSum = 0;
+  let assignedCount = 0;
+  let fixVersionCount = 0;
+  let totalBlockers = 0;
+  const signalFrequency = new Map();
 
   for (const report of reports) {
     counts[report.verdict] = (counts[report.verdict] || 0) + 1;
     scoreSum += report.score;
+    if (report.metadata.assignee && report.metadata.assignee !== 'Unassigned') {
+      assignedCount += 1;
+    }
+    if (Array.isArray(report.metadata.fixVersions) && report.metadata.fixVersions.length > 0) {
+      fixVersionCount += 1;
+    }
+    totalBlockers += Array.isArray(report.metadata.openBlockerKeys) ? report.metadata.openBlockerKeys.length : 0;
+    for (const signal of report.signals) {
+      signalFrequency.set(signal.title, (signalFrequency.get(signal.title) || 0) + 1);
+    }
   }
 
   const averageScore = totalScanned > 0 ? Math.round(scoreSum / totalScanned) : 100;
@@ -313,21 +446,39 @@ export function summarizeProjectReadiness(projectKey, reports) {
     projectVerdict = 'CAUTION';
   }
 
+  const mappedIssues = sortedByRisk.map((r) => ({
+    issueKey: r.issueKey,
+    summary: r.metadata.summary,
+    status: r.metadata.status,
+    priority: r.metadata.priority,
+    assignee: r.metadata.assignee,
+    fixVersions: r.metadata.fixVersions,
+    labels: r.metadata.labels,
+    score: r.score,
+    verdict: r.verdict,
+    recommendedLabel: r.recommendedLabel,
+    signalCount: r.signals.length,
+    topSignal: r.signals[0]?.title || 'Ready'
+  }));
+
+  const commonSignals = [...signalFrequency.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([title, count]) => ({ title, count }));
+
   return {
     projectKey,
     totalScanned,
     averageScore,
     verdict: projectVerdict,
     breakdown: counts,
-    topRisks: sortedByRisk.slice(0, 5).map((r) => ({
-      issueKey: r.issueKey,
-      summary: r.metadata.summary,
-      status: r.metadata.status,
-      priority: r.metadata.priority,
-      assignee: r.metadata.assignee,
-      score: r.score,
-      verdict: r.verdict,
-      topSignal: r.signals[0]?.title || 'Ready'
-    }))
+    metrics: {
+      assignedPct: totalScanned > 0 ? Math.round((assignedCount / totalScanned) * 100) : 100,
+      fixVersionPct: totalScanned > 0 ? Math.round((fixVersionCount / totalScanned) * 100) : 100,
+      totalBlockers,
+      commonSignals
+    },
+    topRisks: mappedIssues.slice(0, 5),
+    issues: mappedIssues
   };
 }

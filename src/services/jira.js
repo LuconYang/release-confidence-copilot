@@ -84,3 +84,61 @@ export async function fetchProjectOpenIssues(rawProjectKey, rawMaxResults = 10) 
   const payload = await response.json();
   return Array.isArray(payload.issues) ? payload.issues : [];
 }
+
+/**
+ * Post an ADF comment on a Jira issue as the invoking user.
+ * @param {string} rawIssueKey
+ * @param {object} adfBody
+ */
+export async function postJiraIssueComment(rawIssueKey, adfBody) {
+  const issueKey = normalizeIssueKey(rawIssueKey);
+
+  const response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ body: adfBody })
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text();
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`Permission denied commenting on ${issueKey} (HTTP ${response.status}).`);
+    }
+    throw new Error(`Failed to post comment on ${issueKey} (HTTP ${response.status}): ${bodyText.slice(0, 200)}`);
+  }
+
+  return response.json();
+}
+
+/**
+ * Update the labels array on a Jira issue as the invoking user.
+ * @param {string} rawIssueKey
+ * @param {string[]} labels
+ */
+export async function updateJiraIssueLabels(rawIssueKey, labels) {
+  const issueKey = normalizeIssueKey(rawIssueKey);
+
+  const response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}`, {
+    method: 'PUT',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      fields: {
+        labels
+      }
+    })
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text();
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`Permission denied updating labels on ${issueKey} (HTTP ${response.status}).`);
+    }
+    throw new Error(`Failed to update labels on ${issueKey} (HTTP ${response.status}): ${bodyText.slice(0, 200)}`);
+  }
+}
