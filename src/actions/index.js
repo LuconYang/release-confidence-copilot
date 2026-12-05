@@ -102,7 +102,7 @@ export async function getReleaseTrendAction(payload = {}, context = {}) {
     ]);
     return {
       ok: true,
-      source: 'forge-kvs',
+      source: history.storageSource || 'jira-project-property',
       projectKey,
       policy: {
         id: policy.id,

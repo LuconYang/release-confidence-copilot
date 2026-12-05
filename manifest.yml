@@ -128,6 +128,8 @@ permissions:
   scopes:
     - read:jira-work
     - write:jira-work
+    - read:project.property:jira
+    - write:project.property:jira
     - storage:app
     - search:confluence
     - read:confluence-content.summary

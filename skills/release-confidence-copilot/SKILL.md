@@ -15,7 +15,7 @@ Connect your MCP-compatible AI client (Claude Desktop, Claude Code, Cursor, VS C
 https://mcp.atlassian.com/forge/98276fdc-929f-43d0-9218-c8bce10c9113
 ```
 
-Site administrators must enable **Expose tools to MCP-compatible apps** under **Atlassian Administration > Apps > Sites > [Site] > Connected apps > Release Confidence Copilot > Tools**.
+Site administrators must enable **Expose tools to MCP-compatible apps** under **Atlassian Administration > Apps > Sites > [Site] > Connected apps > Release Confidence Copilot > Tools**. If the app is installed on both **Jira** and **Confluence**, enable the toggle on **both** product detail pages so `tools/list` succeeds without error `-32014`.
 
 ## Available MCP Tools
 

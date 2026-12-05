@@ -597,3 +597,32 @@ export function computeSnapshotTrend(snapshots) {
     previous
   };
 }
+
+/**
+ * Merge and deduplicate project snapshots from primary (Jira Project Property) and fallback (Forge KVS) stores.
+ * Sorted chronologically by capturedAt and capped to the most recent `limit` entries.
+ * @param {Array<object>} primary
+ * @param {Array<object>} fallback
+ * @param {number} [limit=12]
+ */
+export function mergeSnapshots(primary, fallback, limit = 12) {
+  const byKey = new Map();
+  const ingest = (list) => {
+    if (!Array.isArray(list)) {
+      return;
+    }
+    for (const snap of list) {
+      if (!snap || typeof snap !== 'object' || !snap.capturedAt) {
+        continue;
+      }
+      const dedupeKey = snap.id || snap.capturedAt;
+      byKey.set(dedupeKey, snap);
+    }
+  };
+  ingest(fallback);
+  ingest(primary);
+
+  return [...byKey.values()]
+    .sort((a, b) => String(a.capturedAt).localeCompare(String(b.capturedAt)))
+    .slice(-limit);
+}

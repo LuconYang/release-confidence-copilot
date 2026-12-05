@@ -17,8 +17,18 @@ An Atlassian Forge app for software teams built for Codegeist 2026 (*Build with 
 ## Security & Cost Architecture
 
 - All Jira and Confluence API calls execute via `api.asUser()`, strictly inheriting each user's Atlassian permissions.
-- Scopes: `read:jira-work`, `write:jira-work`, `storage:app`, `search:confluence`, `read:confluence-content.summary` (Confluence lookup degrades gracefully on Jira-only sites).
-- Pure Forge runtime with Forge KVS (`@forge/kvs`), zero external servers, and zero `@forge/llm` billing.
+- Cross-product state sync: project snapshots and governance policies are dual-persisted to **Jira Project Entity Properties** (primary, shared across Jira UI, Rovo Agent, Confluence, and external MCP clients) with automatic **Forge KVS** fallback.
+- Scopes: `read:jira-work`, `write:jira-work`, `read:project.property:jira`, `write:project.property:jira`, `storage:app`, `search:confluence`, `read:confluence-content.summary` (Confluence lookup degrades gracefully on Jira-only sites).
+- Pure Forge runtime with zero external servers and zero `@forge/llm` billing (**Runs on Atlassian** eligible).
+
+## Enabling External MCP Access (Important for Multi-Product Sites)
+
+External `rovo:mcp` tool exposure is opt-in per installation in Atlassian Administration:
+
+1. Open **Atlassian Administration > Apps > Sites > [Your Site] > Connected apps**.
+2. Open **Release Confidence Copilot** for **Jira**, scroll to **Tools**, and enable **Expose tools to MCP-compatible apps**.
+3. If you also installed the app on **Confluence**, open **Release Confidence Copilot** for **Confluence** and enable **Expose tools to MCP-compatible apps** there as well (otherwise `tools/list` returns `-32014`).
+4. Connect any OAuth 2.1 MCP client (MCP Inspector, Claude Desktop, Claude Code, Cursor, Rovo Studio) to `https://mcp.atlassian.com/forge/98276fdc-929f-43d0-9218-c8bce10c9113`.
 
 ## Local Verification & Deployment
 
@@ -27,9 +37,9 @@ npm install
 npm test
 npm run lint
 forge lint
-forge deploy --non-interactive -e development
-forge install --upgrade --non-interactive --demo-site --product jira -e development --confirm-scopes
-forge install --non-interactive --demo-site --product confluence -e development --confirm-scopes
+forge deploy --non-interactive -e production
+forge install --non-interactive --site <your-site>.atlassian.net --product jira -e production --confirm-scopes
+forge install --non-interactive --site <your-site>.atlassian.net --product confluence -e production --confirm-scopes
 ```
 
 > Tip: If your environment routes HTTPS through a local proxy with Node.js 24, prefix Forge CLI commands with `NODE_USE_ENV_PROXY=1`.

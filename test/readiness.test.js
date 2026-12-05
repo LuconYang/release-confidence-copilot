@@ -9,6 +9,7 @@ import {
   extractPlainTextFromDescription,
   extractProjectKeyFromIssueKey,
   isHighPriorityName,
+  mergeSnapshots,
   normalizeIssueKey,
   normalizeMaxResults,
   normalizeProjectKey,
@@ -289,4 +290,21 @@ test('summarizeProjectReadiness aggregates metrics, counts, and sorts lowest sco
   assert.equal(summary.metrics.commonSignals[0].title, 'Unresolved blocking dependencies');
   assert.equal(summary.topRisks[0].issueKey, 'APP-2');
   assert.equal(summary.issues.length, 2);
+});
+
+test('mergeSnapshots deduplicates, sorts chronologically, prefers primary, and respects limit', () => {
+  const kvsSnaps = [
+    { id: 's1', capturedAt: '2026-12-05T10:00:00.000Z', averageScore: 60 },
+    { id: 's2', capturedAt: '2026-12-05T11:00:00.000Z', averageScore: 65 }
+  ];
+  const propSnaps = [
+    { id: 's2', capturedAt: '2026-12-05T11:00:00.000Z', averageScore: 70 },
+    { id: 's3', capturedAt: '2026-12-05T12:00:00.000Z', averageScore: 80 }
+  ];
+
+  const merged = mergeSnapshots(propSnaps, kvsSnaps, 2);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, 's2');
+  assert.equal(merged[0].averageScore, 70);
+  assert.equal(merged[1].id, 's3');
 });
