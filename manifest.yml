@@ -1,0 +1,88 @@
+modules:
+  jira:issuePanel:
+    - key: release-confidence-panel
+      resource: main
+      resolver:
+        function: panel-resolver
+      render: native
+      title: Release Confidence Copilot
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:agent:
+    - key: release-copilot-agent
+      name: Release Confidence Copilot
+      description: Evaluates live Jira issue and project release readiness with deterministic risk checks.
+      prompt: >
+        You are Release Confidence Copilot, an engineering release governance assistant built on Atlassian Forge.
+        Always inspect live Jira data using your actions instead of guessing issue status or blockers.
+        When asked about a specific Jira issue, call inspect-issue-readiness with its issueKey.
+        When asked about a project's overall release risk, call scan-project-risks with its projectKey.
+        If the user did not supply an issueKey or projectKey and none is available in context, politely ask for it.
+        Present the confidence score, verdict (READY, CAUTION, or BLOCKED), blocking signals, and concrete remediation steps concisely.
+      conversationStarters:
+        - Check release readiness for this Jira issue
+        - Scan open release risks for a Jira project
+      actions:
+        - inspect-issue-readiness
+        - scan-project-risks
+  rovo:mcp:
+    - key: release-copilot-mcp
+      name: Release Confidence MCP
+      tools:
+        - inspect-issue-readiness
+        - scan-project-risks
+  action:
+    - key: inspect-issue-readiness
+      name: Inspect Issue Release Readiness
+      function: issue-readiness-fn
+      actionVerb: GET
+      description: Fetches a live Jira issue and computes its release readiness score and blockers.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to inspect, for example PROJ-123.
+    - key: scan-project-risks
+      name: Scan Project Release Risks
+      function: project-risks-fn
+      actionVerb: GET
+      description: Scans open issues in a Jira project and summarizes top release readiness risks.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: The Jira project key to scan, for example PROJ.
+        maxResults:
+          title: Max Issues
+          type: integer
+          required: false
+          description: Maximum number of open issues to evaluate (1 to 25, default 10).
+  function:
+    - key: panel-resolver
+      handler: index.handler
+    - key: issue-readiness-fn
+      handler: index.inspectIssueReadinessAction
+    - key: project-risks-fn
+      handler: index.scanProjectRisksAction
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+permissions:
+  scopes:
+    - read:jira-work
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/98276fdc-929f-43d0-9218-c8bce10c9113
+  rovo:
+    tag: relcop
+    description: Deterministic Jira release readiness scoring and blocker detection for software teams.
+    keywords:
+      - jira
+      - release
+      - readiness
+      - blockers
+      - governance
