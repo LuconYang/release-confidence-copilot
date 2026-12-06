@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { listPolicyPresets, resolvePolicy } from '../src/core/policy.js';
 import {
+  buildEnrichedDescriptionAdf,
   buildRemediationCommentAdf,
   computeGovernanceLabels,
   computeSnapshotTrend,
@@ -307,4 +308,46 @@ test('mergeSnapshots deduplicates, sorts chronologically, prefers primary, and r
   assert.equal(merged[0].id, 's2');
   assert.equal(merged[0].averageScore, 70);
   assert.equal(merged[1].id, 's3');
+});
+
+test('buildEnrichedDescriptionAdf appends verification & rollback block idempotently and improves score to READY', () => {
+  const issue = {
+    key: 'REL-2',
+    fields: {
+      summary: 'Rotate production signing keys for checkout API',
+      status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+      priority: { name: 'High' },
+      issuetype: { name: 'Task' },
+      assignee: { displayName: 'Heron Bai' },
+      description: buildAdf('Rotate RS256 checkout signing keys'),
+      labels: [],
+      fixVersions: [],
+      issuelinks: [],
+      subtasks: [],
+      comment: { total: 0 },
+      updated: '2026-12-05T10:00:00.000Z'
+    }
+  };
+  const contextDocs = {
+    confluenceAvailable: true,
+    links: [{ title: 'Checkout Platform v2.4 -- Release Runbook & Rollback Guide', url: 'https://example.atlassian.net/wiki/1', kind: 'Confluence' }],
+    confluencePages: [],
+    totalDocsCount: 1
+  };
+
+  const before = evaluateIssueReadiness(issue, FIXED_NOW, { contextDocs });
+  assert.equal(before.score, 75);
+  assert.equal(before.verdict, 'CAUTION');
+
+  const first = buildEnrichedDescriptionAdf(issue.fields.description, before);
+  assert.equal(first.appended, true);
+  assert.ok(extractPlainTextFromDescription(first.adf).includes('Checkout Platform v2.4 -- Release Runbook & Rollback Guide'));
+
+  const updatedIssue = { ...issue, fields: { ...issue.fields, description: first.adf } };
+  const after = evaluateIssueReadiness(updatedIssue, FIXED_NOW, { contextDocs });
+  assert.equal(after.score, 90);
+  assert.equal(after.verdict, 'READY');
+
+  const second = buildEnrichedDescriptionAdf(first.adf, after);
+  assert.equal(second.appended, false);
 });

@@ -1,4 +1,5 @@
 import {
+  buildEnrichedDescriptionAdf,
   buildRemediationCommentAdf,
   computeGovernanceLabels,
   evaluateIssueReadiness,
@@ -13,6 +14,7 @@ import {
   fetchJiraIssue,
   fetchProjectOpenIssues,
   postJiraIssueComment,
+  updateJiraIssueDescription,
   updateJiraIssueLabels
 } from '../services/jira.js';
 import { getProjectPolicy, getProjectSnapshots } from '../services/storage.js';
@@ -200,6 +202,51 @@ export async function syncReleaseLabelAction(payload = {}, context = {}) {
     return {
       ok: false,
       error: error instanceof Error ? error.message : 'Unexpected error syncing governance label.'
+    };
+  }
+}
+
+/**
+ * Shared Rovo Agent, rovo:skill & rovo:mcp action: append a structured Verification & Rollback ADF block.
+ * @param {{ issueKey?: string }} payload
+ * @param {object} [context]
+ */
+export async function enrichReleaseContextAction(payload = {}, context = {}) {
+  const candidateKey = payload?.issueKey || context?.jira?.issueKey || context?.extension?.issue?.key;
+  try {
+    const issueKey = normalizeIssueKey(candidateKey);
+    const projectKey = extractProjectKeyFromIssueKey(issueKey);
+    const [issue, policy] = await Promise.all([
+      fetchJiraIssue(issueKey),
+      getProjectPolicy(projectKey)
+    ]);
+    const contextDocs = await gatherIssueContextDocs(issueKey, issue?.fields?.summary || '');
+    const beforeReport = evaluateIssueReadiness(issue, new Date(), { policy, contextDocs });
+    const { appended, adf } = buildEnrichedDescriptionAdf(issue?.fields?.description, beforeReport);
+
+    let afterReport = beforeReport;
+    if (appended) {
+      await updateJiraIssueDescription(issueKey, adf);
+      const updatedIssue = await fetchJiraIssue(issueKey);
+      afterReport = evaluateIssueReadiness(updatedIssue, new Date(), { policy, contextDocs });
+    }
+
+    return {
+      ok: true,
+      source: 'jira-rest-v3',
+      issueKey,
+      appended,
+      beforeScore: beforeReport.score,
+      afterScore: afterReport.score,
+      beforeVerdict: beforeReport.verdict,
+      afterVerdict: afterReport.verdict,
+      remainingSignals: afterReport.signals.length
+    };
+  } catch (error) {
+    console.error('enrichReleaseContextAction error:', error);
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Unexpected error enriching Jira description.'
     };
   }
 }

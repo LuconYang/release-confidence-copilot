@@ -164,6 +164,45 @@ const App = () => {
     }
   };
 
+  const handleEnrichContext = async () => {
+    if (!issueKey) {
+      return;
+    }
+    setBusyAction('enrich');
+    setActionNotice(null);
+    try {
+      const res = await invoke('enrichReleaseContext', { issueKey });
+      if (!res || !res.ok) {
+        setActionNotice({
+          appearance: 'error',
+          title: 'Context template update failed',
+          body: res?.error || 'Could not append verification and rollback template.'
+        });
+      } else if (!res.appended) {
+        setActionNotice({
+          appearance: 'information',
+          title: 'Release context template already present',
+          body: `${res.issueKey} already includes the Release Readiness Context section.`
+        });
+      } else {
+        setActionNotice({
+          appearance: 'success',
+          title: `Readiness improved: ${res.beforeScore} (${res.beforeVerdict}) -> ${res.afterScore} (${res.afterVerdict})`,
+          body: `Appended Verification & Rollback checklist to ${res.issueKey} description using linked runbook context.`
+        });
+        await loadReadiness();
+      }
+    } catch (err) {
+      setActionNotice({
+        appearance: 'error',
+        title: 'Context template update failed',
+        body: err?.message || 'Unexpected error enriching description.'
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   if (!context || (loading && !result)) {
     return (
       <Inline space="space.100" alignBlock="center">
@@ -200,6 +239,9 @@ const App = () => {
     totalDocsCount: 0
   };
   const verdictAppearance = VERDICT_APPEARANCE[report?.verdict] || 'default';
+  const needsContextTemplate = signals.some(
+    (s) => s.id === 'thin-description' || s.id === 'missing-verification-notes'
+  );
 
   const signalRows = signals.map((signal) => ({
     key: signal.id,
@@ -255,8 +297,17 @@ const App = () => {
             <Lozenge appearance="inprogress">{report.policy?.name || 'Standard'}</Lozenge>
           </Inline>
           <ButtonGroup>
+            {needsContextTemplate && (
+              <Button
+                appearance="primary"
+                onClick={handleEnrichContext}
+                isDisabled={loading || busyAction !== null}
+              >
+                {busyAction === 'enrich' ? 'Adding Template...' : 'Add Context Template'}
+              </Button>
+            )}
             <Button
-              appearance="primary"
+              appearance={needsContextTemplate ? 'default' : 'primary'}
               onClick={handlePostChecklist}
               isDisabled={loading || busyAction !== null}
             >

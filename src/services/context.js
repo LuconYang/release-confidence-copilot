@@ -167,7 +167,17 @@ export async function gatherIssueContextDocs(issueKey, summary) {
   ]);
 
   const seenUrls = new Set(links.map((l) => l.url));
-  const uniqueConfluencePages = confluence.pages.filter((page) => !page.url || !seenUrls.has(page.url));
+  const seenTitles = new Set(links.map((l) => (l.title || '').trim().toLowerCase()).filter(Boolean));
+  const uniqueConfluencePages = confluence.pages.filter((page) => {
+    const normTitle = (page.title || '').trim().toLowerCase();
+    if (page.url && seenUrls.has(page.url)) {
+      return false;
+    }
+    if (normTitle && seenTitles.has(normTitle)) {
+      return false;
+    }
+    return true;
+  });
 
   return {
     confluenceAvailable: confluence.available,

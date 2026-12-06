@@ -556,7 +556,7 @@ const ProjectRadarApp = () => {
                   <Stack space="space.100">
                     <Heading as="h5">Rovo Agent &amp; Atlassian MCP Integration</Heading>
                     <Text>
-                      External MCP clients (Claude Desktop, Cursor, Rovo Studio) can securely invoke all 5 live governance tools via OAuth 2.1 at:
+                      External MCP clients (Claude Desktop, Cursor, Rovo Studio) and other Rovo agents (via rovo:skill) can invoke all 6 live governance tools via OAuth 2.1 at:
                     </Text>
                     <Code>{result.integrations.mcpEndpoint}</Code>
                     <TagGroup>

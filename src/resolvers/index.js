@@ -1,6 +1,7 @@
 import Resolver from '@forge/resolver';
 import { listPolicyPresets } from '../core/policy.js';
 import {
+  buildEnrichedDescriptionAdf,
   buildRemediationCommentAdf,
   computeGovernanceLabels,
   evaluateIssueReadiness,
@@ -15,6 +16,7 @@ import {
   fetchJiraIssue,
   fetchProjectOpenIssues,
   postJiraIssueComment,
+  updateJiraIssueDescription,
   updateJiraIssueLabels
 } from '../services/jira.js';
 import {
@@ -27,13 +29,15 @@ import {
 const MCP_ENDPOINT_URL = 'https://mcp.atlassian.com/forge/98276fdc-929f-43d0-9218-c8bce10c9113';
 const INTEGRATIONS_INFO = {
   rovoAgent: 'Release Confidence Copilot',
+  rovoSkill: 'release-readiness-skill',
   mcpEndpoint: MCP_ENDPOINT_URL,
   mcpTools: [
     'inspect-issue-readiness',
     'scan-project-risks',
     'get-release-trend',
     'post-remediation-checklist',
-    'sync-release-label'
+    'sync-release-label',
+    'enrich-release-context'
   ]
 };
 
@@ -206,6 +210,44 @@ resolver.define('syncReleaseLabel', async (req) => {
     return {
       ok: false,
       error: error instanceof Error ? error.message : 'Failed to sync release governance label.'
+    };
+  }
+});
+
+resolver.define('enrichReleaseContext', async (req) => {
+  const candidateKey = req.payload?.issueKey || req.context?.extension?.issue?.key;
+  try {
+    const issueKey = normalizeIssueKey(candidateKey);
+    const projectKey = extractProjectKeyFromIssueKey(issueKey);
+    const [issue, policy] = await Promise.all([
+      fetchJiraIssue(issueKey),
+      getProjectPolicy(projectKey)
+    ]);
+    const contextDocs = await gatherIssueContextDocs(issueKey, issue?.fields?.summary || '');
+    const beforeReport = evaluateIssueReadiness(issue, new Date(), { policy, contextDocs });
+    const { appended, adf } = buildEnrichedDescriptionAdf(issue?.fields?.description, beforeReport);
+
+    let afterReport = beforeReport;
+    if (appended) {
+      await updateJiraIssueDescription(issueKey, adf);
+      const updatedIssue = await fetchJiraIssue(issueKey);
+      afterReport = evaluateIssueReadiness(updatedIssue, new Date(), { policy, contextDocs });
+    }
+
+    return {
+      ok: true,
+      issueKey,
+      appended,
+      beforeScore: beforeReport.score,
+      afterScore: afterReport.score,
+      beforeVerdict: beforeReport.verdict,
+      afterVerdict: afterReport.verdict
+    };
+  } catch (error) {
+    console.error('enrichReleaseContext resolver error:', error);
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Failed to add verification & rollback template.'
     };
   }
 });

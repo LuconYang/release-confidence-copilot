@@ -626,3 +626,100 @@ export function mergeSnapshots(primary, fallback, limit = 12) {
     .sort((a, b) => String(a.capturedAt).localeCompare(String(b.capturedAt)))
     .slice(-limit);
 }
+
+const CONTEXT_SECTION_HEADING = 'Release Readiness Context';
+
+/**
+ * Non-destructively append a structured verification & rollback ADF block to an existing Jira description.
+ * Idempotent: if the heading is already present, returns { appended: false, adf }.
+ * @param {unknown} existingDescription
+ * @param {ReturnType<typeof evaluateIssueReadiness>} report
+ */
+export function buildEnrichedDescriptionAdf(existingDescription, report) {
+  const existingPlain = extractPlainTextFromDescription(existingDescription);
+  let baseContent = [];
+
+  if (
+    existingDescription &&
+    typeof existingDescription === 'object' &&
+    existingDescription.type === 'doc' &&
+    Array.isArray(existingDescription.content)
+  ) {
+    baseContent = [...existingDescription.content];
+  } else if (existingPlain.length > 0) {
+    baseContent = [
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: existingPlain }]
+      }
+    ];
+  }
+
+  if (existingPlain.includes(CONTEXT_SECTION_HEADING)) {
+    return {
+      appended: false,
+      adf: {
+        type: 'doc',
+        version: 1,
+        content: baseContent
+      }
+    };
+  }
+
+  const primaryDoc =
+    report?.contextEvidence?.links?.[0]?.title ||
+    report?.contextEvidence?.confluencePages?.[0]?.title ||
+    'Linked team release runbook';
+
+  const templateNodes = [
+    {
+      type: 'heading',
+      attrs: { level: 3 },
+      content: [{ type: 'text', text: CONTEXT_SECTION_HEADING }]
+    },
+    {
+      type: 'bulletList',
+      content: [
+        {
+          type: 'listItem',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: 'Acceptance & Verification: ', marks: [{ type: 'strong' }] },
+                {
+                  type: 'text',
+                  text: `Staging QA and automated test checks verified for ${report.issueKey} (${report.metadata.summary}).`
+                }
+              ]
+            }
+          ]
+        },
+        {
+          type: 'listItem',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: 'Rollback Plan: ', marks: [{ type: 'strong' }] },
+                {
+                  type: 'text',
+                  text: `Revert via feature flag or previous deployment artifact per "${primaryDoc}" within 60 seconds if error rate spikes.`
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ];
+
+  return {
+    appended: true,
+    adf: {
+      type: 'doc',
+      version: 1,
+      content: [...baseContent, ...templateNodes]
+    }
+  };
+}

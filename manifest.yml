@@ -22,20 +22,33 @@ modules:
         You are Release Confidence Copilot, an engineering release governance assistant built on Atlassian Forge.
         Always inspect live Jira and Confluence context using your actions instead of guessing status or blockers.
         Use inspect-issue-readiness for a single issue, scan-project-risks for a project overview, and get-release-trend for historical snapshot trends and active governance policy.
-        When the user explicitly asks to document findings or apply a release gate label on an issue,
-        call post-remediation-checklist or sync-release-label and summarize what changed.
+        When the user explicitly asks to document findings, enrich missing verification/rollback notes, or apply a release gate label on an issue,
+        call post-remediation-checklist, enrich-release-context, or sync-release-label and summarize the before/after readiness score.
         Present confidence score, verdict (READY, CAUTION, or BLOCKED), connected Confluence or PR docs, blocking signals, and remediation steps concisely.
       conversationStarters:
         - Check release readiness for this Jira issue
         - Scan open release risks for a Jira project
         - Show release confidence trend for a project
-        - Post a release checklist comment on this issue
+        - Add a verification and rollback template to this issue
       actions:
         - inspect-issue-readiness
         - scan-project-risks
         - get-release-trend
         - post-remediation-checklist
         - sync-release-label
+        - enrich-release-context
+  rovo:skill:
+    - key: release-readiness-skill
+      source:
+        dir: skills/release-confidence-copilot
+      dependencies:
+        tools:
+          - inspect-issue-readiness
+          - scan-project-risks
+          - get-release-trend
+          - post-remediation-checklist
+          - sync-release-label
+          - enrich-release-context
   rovo:mcp:
     - key: release-copilot-mcp
       name: Release Confidence MCP
@@ -45,6 +58,7 @@ modules:
         - get-release-trend
         - post-remediation-checklist
         - sync-release-label
+        - enrich-release-context
   action:
     - key: inspect-issue-readiness
       name: Inspect Issue Release Readiness
@@ -106,6 +120,17 @@ modules:
           type: string
           required: true
           description: The Jira issue key to label, for example PROJ-123.
+    - key: enrich-release-context
+      name: Add Verification & Rollback Template
+      function: enrich-context-fn
+      actionVerb: UPDATE
+      description: Appends a verification and rollback checklist block to a Jira issue description.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to enrich, for example PROJ-123.
   function:
     - key: panel-resolver
       handler: index.handler
@@ -119,6 +144,8 @@ modules:
       handler: index.postRemediationChecklistAction
     - key: sync-label-fn
       handler: index.syncReleaseLabelAction
+    - key: enrich-context-fn
+      handler: index.enrichReleaseContextAction
 resources:
   - key: main
     path: src/frontend/index.jsx

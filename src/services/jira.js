@@ -142,3 +142,33 @@ export async function updateJiraIssueLabels(rawIssueKey, labels) {
     throw new Error(`Failed to update labels on ${issueKey} (HTTP ${response.status}): ${bodyText.slice(0, 200)}`);
   }
 }
+
+/**
+ * Update the ADF description field on a Jira issue as the invoking user.
+ * @param {string} rawIssueKey
+ * @param {object} descriptionAdf
+ */
+export async function updateJiraIssueDescription(rawIssueKey, descriptionAdf) {
+  const issueKey = normalizeIssueKey(rawIssueKey);
+
+  const response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}`, {
+    method: 'PUT',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      fields: {
+        description: descriptionAdf
+      }
+    })
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text();
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`Permission denied updating description on ${issueKey} (HTTP ${response.status}).`);
+    }
+    throw new Error(`Failed to update description on ${issueKey} (HTTP ${response.status}): ${bodyText.slice(0, 200)}`);
+  }
+}

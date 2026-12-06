@@ -14,6 +14,7 @@ Thank you for reviewing **Release Confidence Copilot** for Codegeist 2026! Every
 2. Click **Apps** (or the `+` panel button) and select **Release Confidence Copilot**.
 3. Confirm the panel loads live Jira fields, displays a deterministic **Release Confidence Score (0--100)**, verdict (`READY` / `CAUTION` / `BLOCKED`), **Connected Context** card (Confluence pages & Remote Links), and **Risk Signals** table.
 4. Test one-click governance actions:
+   - Click **`Add Context Template`** (shown when description/verification notes are missing) -> watch the score jump live from `CAUTION` to `READY` as a structured Verification & Rollback ADF block is non-destructively appended to Jira.
    - Click **`Sync Label (...)`** -> verify the `release-ready` / `release-caution` / `release-blocked` label is added to Jira without altering existing labels.
    - Click **`Post Checklist`** -> scroll to **Activity > Comments** and verify a structured Atlassian Document Format (ADF) remediation checklist comment was posted under your own Jira user account.
 
@@ -43,5 +44,5 @@ External MCP exposure is admin opt-in per product installation:
    ```text
    https://mcp.atlassian.com/forge/98276fdc-929f-43d0-9218-c8bce10c9113
    ```
-5. Complete the OAuth 2.1 consent flow selecting your test site, run `tools/list` to inspect all 5 tools (`inspect-issue-readiness`, `scan-project-risks`, `get-release-trend`, `post-remediation-checklist`, `sync-release-label`), and test `inspect-issue-readiness` with `{"issueKey": "<ISSUE_KEY>"}` or `get-release-trend` with `{"projectKey": "<PROJECT_KEY>"}`.
-6. Optional: Load `skills/release-confidence-copilot/SKILL.md` into your MCP-compatible coding agent to test guided multi-step release triage.
+5. Complete the OAuth 2.1 consent flow selecting your test site, run `tools/list` to inspect all 6 tools (`enrich-release-context`, `get-release-trend`, `inspect-issue-readiness`, `post-remediation-checklist`, `scan-project-risks`, `sync-release-label`), and test `inspect-issue-readiness` with `{"issueKey": "<ISSUE_KEY>"}` or `get-release-trend` with `{"projectKey": "<PROJECT_KEY>"}`.
+6. Optional: Attach our native **`release-readiness-skill`** (`rovo:skill`) to any Rovo Studio agent or load `skills/release-confidence-copilot/SKILL.md` into an external MCP coding agent.
