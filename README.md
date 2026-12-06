@@ -21,7 +21,7 @@ flowchart LR
     MCP["External MCP Clients\n(rovo:mcp · OAuth 2.1 · SKILL.md)"]
   end
 
-  subgraph Engine["100% Native Atlassian Forge (Runs on Atlassian)"]
+  subgraph Engine["Native Atlassian Forge (Runs on Atlassian)"]
     ACT["6 Shared Governance Actions\ninspect · scan · trend · enrich · checklist · label"]
     CORE["Deterministic Scoring & Policy Engine\n(13/13 Unit Tests · $0 LLM Cost)"]
   end
@@ -97,3 +97,30 @@ forge deploy --non-interactive -e production
 ```
 
 > Tip: If your environment routes HTTPS through a local proxy with Node.js 24, prefix Forge CLI commands with `NODE_USE_ENV_PROXY=1`.
+
+### Verified Output Samples (Production v2.1.0)
+
+```text
+$ npm test
+# tests 13 | pass 13 | fail 0
+
+$ forge lint -e production
+No issues found.
+```
+
+Sample live response from `get-release-trend` via the official OAuth 2.1 MCP Inspector against `https://mcp.atlassian.com/forge/98276fdc-929f-43d0-9218-c8bce10c9113`:
+
+```json
+{
+  "ok": true,
+  "source": "jira-project-property",
+  "projectKey": "REL",
+  "policy": { "id": "standard", "name": "Standard Engineering" },
+  "trend": {
+    "snapshotCount": 2,
+    "direction": "IMPROVING",
+    "scoreDelta": 13,
+    "latest": { "averageScore": 88, "totalScanned": 6 }
+  }
+}
+```
